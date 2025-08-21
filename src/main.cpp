@@ -15,11 +15,75 @@
 #include "omp.h"
 #include "utils.h"
 
-class FCloSublist {
-    public:
-        unsigned int pattern_max_size;
-        std::list<std::shared_ptr<Pattern>> cloPatterns;
+// Forward declarations
+struct PatternClosureResult {
+    bool isClosed;
+    bool isPruned;
+    bool do_s_ext;
 };
+
+PatternClosureResult checkPatternClosure(
+    std::shared_ptr<Pattern> pattern,
+    std::unordered_map<unsigned int, FCloSublist> &FCHUPatterns
+);
+
+PatternClosureResult checkPatternClosure(
+    std::shared_ptr<Pattern> pattern,
+    std::unordered_map<unsigned int, FCloSublist> &FCHUPatterns
+) {
+    PatternClosureResult result = {true, false, true};
+    
+    if (!(FCHUPatterns[pattern->siduls.size()].pattern_max_size < pattern->size)) {
+        auto it = FCHUPatterns[pattern->siduls.size()].cloPatterns.begin();
+        while (result.isClosed && (it != FCHUPatterns[pattern->siduls.size()].cloPatterns.end())) {
+            // Check patterns with size >= current pattern size
+            if (((*it)->size >= pattern->size) && ((*it)->name.length() >= pattern->name.length())) {
+                if (isContainedBy((*it)->name, pattern->name)) {
+                    result.isClosed = false;
+                    if ((*it)->SE == pattern->SE) {
+                        result.do_s_ext = false;
+                        if ((*it)->SLIP == pattern->SLIP) result.isPruned = true;
+                    }
+                } else {
+                    ++it;
+                }
+            } 
+            // Check patterns with size < current pattern size
+            else {
+                if (isContainedBy(pattern->name, (*it)->name)) {
+                    it = FCHUPatterns[pattern->siduls.size()].cloPatterns.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        if (result.isClosed) {
+            FCHUPatterns[pattern->siduls.size()].cloPatterns.push_back(pattern);
+            FCHUPatterns[pattern->siduls.size()].pattern_max_size = std::max(
+                FCHUPatterns[pattern->siduls.size()].pattern_max_size,
+                pattern->size
+            );
+        }
+    } else {
+        // Remove existing patterns that are contained by the new pattern
+        FCHUPatterns[pattern->siduls.size()].cloPatterns.erase(
+            std::remove_if(
+                FCHUPatterns[pattern->siduls.size()].cloPatterns.begin(),
+                FCHUPatterns[pattern->siduls.size()].cloPatterns.end(),
+                [&](const std::shared_ptr<Pattern> it) {
+                    return it->siduls.size() == pattern->siduls.size() &&
+                           isContainedBy(pattern->name, it->name);
+                }
+            ),
+            FCHUPatterns[pattern->siduls.size()].cloPatterns.end()
+        );
+        
+        FCHUPatterns[pattern->siduls.size()].cloPatterns.push_back(pattern);
+        FCHUPatterns[pattern->siduls.size()].pattern_max_size = pattern->size;
+    }
+    
+    return result;
+}
 
 void dfs(
     std::shared_ptr<Pattern> pattern,
@@ -31,149 +95,19 @@ void dfs(
     std::unordered_map<unsigned int, FCloSublist> &FCHUPatterns,
     float &syncTime
 ) {
-    // std::cout <<
-    // "DFS called for " << pattern.name <<
-    // ", thread=" << omp_get_thread_num() << std::endl;
     bool do_s_ext = true;
     if (pattern->umin >= MIN_UTILITY) {
-        bool isClosed = true;
         bool isPruned = false;
-
-        double itime, ftime, exec_time;
+        double itime, ftime;
         
         #pragma omp critical
         {
             itime = omp_get_wtime();
-            // std::cout << "Start synchonizing thread=" << omp_get_thread_num() << ", " << pattern.name << std::endl;
-            /*
-                Since the pattern_max_size >= the size of the current candidate, there exists both
-                closed patterns whose size is either (1) >= or (2) < the size of the candidate.
-
-                Do this until all closed patterns are considered or we confirm that the new
-                pattern is not closed.
-            */
-            if (!(FCHUPatterns[pattern->siduls.size()].pattern_max_size < pattern->size)) {
-                // std::cout <<
-                // "There are sequences whose size is >= that of the candidate " <<
-                // pattern.name << std::endl;
-                auto it = FCHUPatterns[pattern->siduls.size()].cloPatterns.begin();
-                while (isClosed && (it != FCHUPatterns[pattern->siduls.size()].cloPatterns.end())) {
-                    /*
-                        (1)
-                    */
-                    if (
-                        ((*it)->size >= pattern->size) &&
-                        ((*it)->name.length() >= pattern->name.length())
-                    ) {
-                        // std::cout <<
-                        // omp_get_thread_num() << " Thread, " <<
-                        // "Checking (candidate size is >=)" << 
-                        // (*it).name << " with " << pattern.name << std::endl;
-                        if (isContainedBy((*it)->name, pattern->name)) {
-                            // std::cout <<
-                            // "Candidate " << pattern.name << " is not closed" << std::endl;
-                            isClosed = false;
-                            if ((*it)->SE == pattern->SE) {
-                                do_s_ext = false;
-                                if ((*it)->SLIP == pattern->SLIP) isPruned = true;
-                            }
-                        } 
-                        /*
-                            When the size is bigger but the candidate is not a subpattern,
-                            continue consider other closed patterns
-                        */
-                        else {
-                            ++it;
-                            // std::cout <<
-                            // "Candidate " << pattern.name << " is not in " << (*it).name << std::endl;
-                        }
-                    } 
-                    /*
-                        (2)
-                    */
-                    else {
-                        // std::cout << 
-                        // omp_get_thread_num() << " Thread, " <<
-                        // "Checking (candidate size is <)" << (*it).name << " with " << pattern.name << std::endl;
-                        if (isContainedBy(pattern->name, (*it)->name)) {
-                            // std::cout <<
-                            // "Deleting " << (*it).name << std::endl;
-                            it = FCHUPatterns[pattern->siduls.size()].cloPatterns.erase(it);
-                        } else {
-                            ++it;
-                            // std::cout <<
-                            // "Candidate " << pattern.name << " is not in " << (*it).name << std::endl;
-                        }
-                    }
-                }
-                if (isClosed) {
-                    // std::cout <<
-                    // omp_get_thread_num() << " Thread, " <<
-                    // "Adding " << pattern.name << std::endl;
-                    FCHUPatterns[pattern->siduls.size()].cloPatterns.push_back(pattern);
-                    // std::cout <<
-                    // "Current list, supp=" << pattern.siduls.size() << ": " << std::endl;
-                    // for (auto it : FCHUPatterns[pattern.siduls.size()].cloPatterns)
-                    //     std::cout << it.name << std::endl;
-                    FCHUPatterns[pattern->siduls.size()].pattern_max_size = std::max(
-                        FCHUPatterns[pattern->siduls.size()].pattern_max_size,
-                        pattern->size
-                    );
-                }
-            }
-            /*
-                The size of all closed patterns in this bucket are less than that of the new candidate
-                -> The candidate becomes a closed pattern
-
-                We go back and eliminate existing closed patterns if any
-            */
-            else {
-                // std::cout <<
-                // "No sequence whose size is >= that of the candidate " <<
-                // pattern.name << std::endl;
-                // auto it = FCHUPatterns[pattern.siduls.size()].cloPatterns.begin();
-                // while (it != FCHUPatterns[pattern.siduls.size()].cloPatterns.end()) {
-                //     std::cout << 
-                //     omp_get_thread_num() << " Thread, " <<
-                //     "Checking (candidate size is >=)" 
-                //     << (*it).name << " with " << pattern.name << std::endl;
-                //     if (isContainedBy(pattern.name, (*it).name)) 
-                //         it = FCHUPatterns[pattern.siduls.size()].cloPatterns.erase(it);
-                //     else it++;
-                // }
-
-                FCHUPatterns[pattern->siduls.size()].cloPatterns.erase(
-                    std::remove_if(
-                        FCHUPatterns[pattern->siduls.size()].cloPatterns.begin(),
-                        FCHUPatterns[pattern->siduls.size()].cloPatterns.end(),
-                        [&](const std::shared_ptr<Pattern> it) {
-                            // bool rs = it.siduls.size() == pattern.siduls.size() &&
-                            // isContainedBy(pattern.name, it.name);
-                            // std::cout << 
-                            // omp_get_thread_num() << " Thread, " <<
-                            // "Checking (candidate size is >=)" 
-                            // << it.name << " with " << pattern.name << std::endl;
-                            return it->siduls.size() == pattern->siduls.size() &&
-                            isContainedBy(pattern->name, it->name);
-                        }
-                    ),
-                    FCHUPatterns[pattern->siduls.size()].cloPatterns.end()
-                );
-
-                // std::cout <<
-                // omp_get_thread_num() << " Thread, " <<
-                // "Adding " << pattern.name << std::endl;
-                FCHUPatterns[pattern->siduls.size()].cloPatterns.push_back(pattern);
-                // std::cout <<
-                // "Current list, supp=" << pattern.siduls.size() << ": " << std::endl;
-                // for (auto it : FCHUPatterns[pattern.siduls.size()].cloPatterns)
-                //     std::cout << it.name << std::endl;
-                FCHUPatterns[pattern->siduls.size()].pattern_max_size = pattern->size;
-            }
-
+            PatternClosureResult closure_result = checkPatternClosure(pattern, FCHUPatterns);
+            do_s_ext = closure_result.do_s_ext;
+            isPruned = closure_result.isPruned;
             ftime = omp_get_wtime();
             syncTime += (ftime - itime);
-            // std::cout << "End synchonizing thread=" << omp_get_thread_num() << ", " << pattern->name << std::endl;
         }
 
         if (isPruned) return;

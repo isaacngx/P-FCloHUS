@@ -3,6 +3,7 @@
 #include <vector>
 #include <iostream>
 #include <memory>
+#include <list>
 
 class Item {
     public:
@@ -53,4 +54,21 @@ class Pattern {
         unsigned int SE;
         unsigned int SLIP;
         Pattern();
+};
+
+class FCloSublist {
+    public:
+        unsigned int pattern_max_size;
+        std::list<std::shared_ptr<Pattern>> cloPatterns;
+
+        FCloSublist();
+};
+
+class AlgorithmConfig {
+    public:
+        float MIN_SUPP;
+        float MIN_UTILITY;
+        std::string INPUT_DATA_PATH;
+        
+        AlgorithmConfig(float min_supp, float min_utility, const std::string& input_path);
 };

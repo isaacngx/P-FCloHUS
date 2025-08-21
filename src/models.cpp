@@ -31,3 +31,13 @@ Pattern::Pattern() {
     this->SE = 0;
     this->SLIP = 0;
 }
+
+FCloSublist::FCloSublist() {
+    this->pattern_max_size = 0;
+}
+
+AlgorithmConfig::AlgorithmConfig(float min_supp, float min_utility, const std::string& input_path) {
+    this->MIN_SUPP = min_supp;
+    this->MIN_UTILITY = min_utility;  
+    this->INPUT_DATA_PATH = input_path;
+}
