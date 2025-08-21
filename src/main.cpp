@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <limits>
 #include <algorithm>
+#include <unordered_set>
 #include "omp.h"
 #include "utils.h"
 
@@ -25,6 +26,23 @@ struct PatternClosureResult {
 PatternClosureResult checkPatternClosure(
     std::shared_ptr<Pattern> pattern,
     std::unordered_map<unsigned int, FCloSublist> &FCHUPatterns
+);
+
+std::unordered_map<unsigned int, std::shared_ptr<Pattern>> processIExtensions(
+    std::shared_ptr<Pattern> pattern,
+    const std::unordered_map<unsigned int, std::shared_ptr<Pattern>> &I,
+    const std::unordered_map<unsigned int, std::shared_ptr<Sequence>> &sequences,
+    float MIN_SUPP,
+    float MIN_UTILITY,
+    bool &do_s_ext
+);
+
+std::unordered_map<unsigned int, std::shared_ptr<Pattern>> processSExtensions(
+    std::shared_ptr<Pattern> pattern,
+    const std::unordered_map<unsigned int, std::shared_ptr<Pattern>> &S,
+    const std::unordered_map<unsigned int, std::shared_ptr<Sequence>> &sequences,
+    float MIN_SUPP,
+    float MIN_UTILITY
 );
 
 PatternClosureResult checkPatternClosure(
@@ -85,6 +103,81 @@ PatternClosureResult checkPatternClosure(
     return result;
 }
 
+std::unordered_map<unsigned int, std::shared_ptr<Pattern>> processIExtensions(
+    std::shared_ptr<Pattern> pattern,
+    const std::unordered_map<unsigned int, std::shared_ptr<Pattern>> &I,
+    const std::unordered_map<unsigned int, std::shared_ptr<Sequence>> &sequences,
+    float MIN_SUPP,
+    float MIN_UTILITY,
+    bool &do_s_ext
+) {
+    std::unordered_map<unsigned int, std::shared_ptr<Pattern>> newIList;
+    
+    for (auto item : I) {
+        if (item.first > pattern->lastItem) {
+            float extensionLRU = 0;
+            unsigned int extensionSupp = 0;
+            std::unordered_set<int> commonSeqs;
+            
+            for (auto seq : item.second->siduls) commonSeqs.insert(seq.first);
+            for (auto seq : pattern->siduls) {
+                if (commonSeqs.find(seq.first) != commonSeqs.end()) {
+                    std::unordered_set<int> commonPoss;
+                    for (auto instance : item.second->siduls[seq.first]) 
+                        commonPoss.insert(instance->position);
+                    for (auto instance : pattern->siduls[seq.first]) {
+                        if (commonPoss.find(instance->position) != commonPoss.end()) {
+                            extensionLRU += (pattern->siduls[seq.first][0]->utility + pattern->siduls[seq.first][0]->rem);
+                            ++extensionSupp;
+                            break;
+                        }
+                    }
+                }
+            }
+            
+            if (extensionLRU >= MIN_UTILITY && extensionSupp >= MIN_SUPP) {
+                std::shared_ptr<Pattern> extendedPattern = construct_i_ext(pattern, item.second, sequences);
+                newIList[item.first] = extendedPattern;
+                if (extendedPattern->SE == pattern->SE) do_s_ext = false;                
+            }
+        }
+    }
+    
+    return newIList;
+}
+
+std::unordered_map<unsigned int, std::shared_ptr<Pattern>> processSExtensions(
+    std::shared_ptr<Pattern> pattern,
+    const std::unordered_map<unsigned int, std::shared_ptr<Pattern>> &S,
+    const std::unordered_map<unsigned int, std::shared_ptr<Sequence>> &sequences,
+    float MIN_SUPP,
+    float MIN_UTILITY
+) {
+    std::unordered_map<unsigned int, std::shared_ptr<Pattern>> newS;
+    
+    for (auto item : S) {
+        float extensionLRU = 0;
+        unsigned int extensionSupp = 0;
+        std::unordered_set<int> commonSeqs;
+        
+        for (auto seq : item.second->siduls) commonSeqs.insert(seq.first);
+        for (auto seq : pattern->siduls) {
+            if (commonSeqs.find(seq.first) != commonSeqs.end()) {
+                if (item.second->siduls[seq.first].back()->position > pattern->siduls[seq.first].front()->position) {
+                    extensionLRU += (pattern->siduls[seq.first][0]->utility + pattern->siduls[seq.first][0]->rem);
+                    extensionSupp += 1;
+                }
+            }
+        }
+        
+        if (extensionLRU >= MIN_UTILITY && extensionSupp >= MIN_SUPP) {
+            newS[item.first] = item.second;
+        }
+    }
+    
+    return newS;
+}
+
 void dfs(
     std::shared_ptr<Pattern> pattern,
     std::unordered_map<unsigned int, std::shared_ptr<Pattern>> I,
@@ -113,65 +206,31 @@ void dfs(
         if (isPruned) return;
     }
     if (pattern->RBU < MIN_UTILITY) return;
-    std::unordered_map<unsigned int, std::shared_ptr<Pattern>> newI, newS, newIList;
-    for (auto item : I) {
-        if (item.first > pattern->lastItem) {
-            float extensionLRU = 0;
-            unsigned int extensionSupp = 0;
-            std::unordered_set<int> commonSeqs;
-            for (auto seq : item.second->siduls) commonSeqs.insert(seq.first);
-            for (auto seq : pattern->siduls) {
-                if (commonSeqs.find(seq.first) != commonSeqs.end()) {
-                    std::unordered_set<int> commonPoss;
-                    for (auto instance : item.second->siduls[seq.first]) commonPoss.insert(instance->position);
-                    for (auto instance : pattern->siduls[seq.first]) {
-                        if (commonPoss.find(instance->position) != commonPoss.end()) {
-                            extensionLRU += (pattern->siduls[seq.first][0]->utility + pattern->siduls[seq.first][0]->rem);
-                            ++extensionSupp;
-                            break;
-                        }
-                    }
-                }
-            }
-            // if (extensionLRU >= MIN_UTILITY && extensionSupp >= MIN_SUPP) newI[item.first] = item.second;
-            if (extensionLRU >= MIN_UTILITY && extensionSupp >= MIN_SUPP) {
-                newI[item.first] = item.second;
-                std::shared_ptr<Pattern> extendedPattern = construct_i_ext(pattern, item.second, sequences);
-                newIList[item.first] = extendedPattern;
-                if (extendedPattern->SE == pattern->SE) do_s_ext = false;                
-            }
-        }
+    
+    // Process I-extensions
+    std::unordered_map<unsigned int, std::shared_ptr<Pattern>> newIList = 
+        processIExtensions(pattern, I, sequences, MIN_SUPP, MIN_UTILITY, do_s_ext);
+    
+    std::unordered_map<unsigned int, std::shared_ptr<Pattern>> newI, newS;
+    for (const auto& item : newIList) {
+        newI[item.first] = I.at(item.first);
     }
-    // for (auto item : newI) {
-    //     Pattern extendedPattern = construct_i_ext(pattern, item.second, sequences);
-    //     newIList[item.first] = extendedPattern;
-    //     if (extendedPattern.SE == pattern.SE) do_s_ext = false;
-    // }
+    
+    // Process S-extensions  
     if (do_s_ext) {
-        for (auto item : S) {
-            float extensionLRU = 0;
-            unsigned int extensionSupp = 0;
-            std::unordered_set<int> commonSeqs;
-            for (auto seq : item.second->siduls) commonSeqs.insert(seq.first);
-            for (auto seq : pattern->siduls) {
-                if (commonSeqs.find(seq.first) != commonSeqs.end()) {
-                    if (item.second->siduls[seq.first].back()->position > pattern->siduls[seq.first].front()->position) {
-                        extensionLRU += (pattern->siduls[seq.first][0]->utility + pattern->siduls[seq.first][0]->rem);
-                        extensionSupp += 1;
-                    }
-                }
-            }
-            if (extensionLRU >= MIN_UTILITY && extensionSupp >= MIN_SUPP) newS[item.first] = item.second;
-        }
+        newS = processSExtensions(pattern, S, sequences, MIN_SUPP, MIN_UTILITY);
+        
         for (auto item : newS) {
             std::shared_ptr<Pattern> extendedPattern = construct_s_ext(pattern, item.second, sequences);
             #pragma omp task untied shared(syncTime, newS, sequences, FCHUPatterns) firstprivate(extendedPattern)
             {
                 dfs(extendedPattern, newS, newS, MIN_SUPP, MIN_UTILITY, sequences, FCHUPatterns, syncTime);
             }
-        // #pragma omp taskwait
         }
-    } else newS = S;
+    } else {
+        newS = S;
+    }
+    
     for (auto extendedPattern : newIList) 
         #pragma omp task untied shared(syncTime, newI, newS, sequences, FCHUPatterns) firstprivate(extendedPattern)
         {

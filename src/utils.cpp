@@ -1,4 +1,10 @@
 #include "utils.h"
+#include <fstream>
+#include <sstream>
+#include <iostream>
+#include <limits>
+#include <unordered_set>
+#include <boost/algorithm/string.hpp>
 
 /*
     Update the input data so that we only use one loop.
